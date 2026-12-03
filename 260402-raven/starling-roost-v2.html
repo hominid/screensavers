@@ -1,0 +1,436 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><text y=%22.9em%22 font-size=%2290%22>✨</text></svg>">
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Starling Roost</title>
+<style>
+    body {
+        margin: 0;
+        height: 100vh;
+        background: #001524;
+        overflow: hidden;
+    }
+    canvas {
+        position: fixed;
+        top: 0;
+        left: 0;
+    }
+</style>
+<script>
+    document.addEventListener('DOMContentLoaded', () => {
+        const ROOST = true;
+        const DUSK = true;
+        const SHIMMER = true;
+        const GLOW = false;
+        const CHURN = true;
+        const COVERAGE_GUARD = true;
+
+        const TARGET_FPS = 30;
+        const FRAME_MS = 1000 / TARGET_FPS;
+        const BASE_FRAME_MS = 1000 / 60;
+
+        const BIRD_COUNT = 4000;
+        const NEIGHBORS = 7;
+        const NEIGHBOR_INTERVAL = 10;
+
+        const SPEED = 0.08;
+        const MAX_TURN = 0.001;
+        const MARGIN_FACTOR = 0.1;
+
+        const SEP_DIST = 16;
+        const W_SEPARATION = 1.6;
+        const W_ALIGNMENT = 1.0;
+        const W_COHESION = 0.5;
+        const W_BODY = 0.8;
+        const BODY_RADIUS_FACTOR = 0.6;
+        const W_WALL = 2.5;
+        const W_WANDER = 0.5;
+        const WANDER_RATE = 0.004;
+
+        const SPEED_VARIATION = 0.18;
+        const SPEED_CYCLE_MIN_S = 30;
+        const SPEED_CYCLE_MAX_S = 60;
+
+        const ROOST_RING = 0.2;
+        const ROOST_SPIN = 1;
+        const W_ROOST_ORBIT = 0.6;
+        const W_ROOST_RING = 0.5;
+        const ROOST_DRIFT = 0.1;
+        const ROOST_DRIFT_PERIOD_S = 900;
+
+        const COVERAGE_FLOOR = 0.4;
+        const COVERAGE_GRID_COLS = 16;
+        const COVERAGE_GRID_ROWS = 9;
+        const COVERAGE_CHECK_S = 2;
+        const EXPAND_MAX = 1.6;
+        const EXPAND_RATE = 0.01;
+
+        const WING_SPAN_MIN = 2.5;
+        const WING_SPAN_MAX = 4;
+        const WING_SWEEP = 0.4;
+        const WING_WIDTH = 1;
+
+        const BANK_SMOOTH = 0.015;
+        const SHIMMER_GAIN = 0.5;
+        const SHIMMER_LEVELS = 6;
+
+        const BIRD_RGB = [180, 200, 255];
+        const BIRD_ALPHA = 0.35;
+
+        const DUSK_RGB = [255, 190, 110];
+        const DUSK_ALPHA = 0.09;
+        const DUSK_HEIGHT = 0.3;
+
+        const GLOW_SCALE = 0.25;
+        const GLOW_RADIUS = 60;
+        const GLOW_BLOB_ALPHA = 0.04;
+        const GLOW_STRENGTH = 0.25;
+
+        if (DUSK) {
+            const c = DUSK_RGB.join(', ');
+            document.body.style.background = `linear-gradient(to top, rgba(${c}, ${DUSK_ALPHA}) 0%, rgba(${c}, ${DUSK_ALPHA * 0.35}) ${DUSK_HEIGHT * 40}%, rgba(${c}, 0) ${DUSK_HEIGHT * 100}%), #001524`;
+        }
+
+        const canvas = document.createElement('canvas');
+        const ctx = canvas.getContext('2d');
+        document.body.appendChild(canvas);
+        const glowCanvas = document.createElement('canvas');
+        const gctx = glowCanvas.getContext('2d');
+
+        const W = canvas.width = window.innerWidth;
+        const H = canvas.height = window.innerHeight;
+        glowCanvas.width = Math.ceil(W * GLOW_SCALE);
+        glowCanvas.height = Math.ceil(H * GLOW_SCALE);
+
+        const HW = W / 2;
+        const HH = H / 2;
+        const MARGIN = Math.min(W, H) * MARGIN_FACTOR;
+        const CELL = SEP_DIST * EXPAND_MAX * 2.5;
+        const GRID_COLS = Math.ceil(W / CELL) + 2;
+        const GRID_ROWS = Math.ceil(H / CELL) + 2;
+
+        const BIRD_STYLE = `rgb(${BIRD_RGB.join(', ')})`;
+
+        function makeGlowSprite(rgb) {
+            const s = document.createElement('canvas');
+            s.width = s.height = 64;
+            const g = s.getContext('2d');
+            const grad = g.createRadialGradient(32, 32, 0, 32, 32, 32);
+            const c = rgb.join(', ');
+            [[0, 1], [0.2, 0.75], [0.4, 0.4], [0.6, 0.15], [0.8, 0.04], [1, 0]]
+                .forEach(([o, a]) => grad.addColorStop(o, `rgba(${c}, ${a})`));
+            g.fillStyle = grad;
+            g.fillRect(0, 0, 64, 64);
+            return s;
+        }
+
+        const birdGlow = makeGlowSprite(BIRD_RGB);
+
+        class Bird {
+            constructor(x, y, heading) {
+                this.x = x;
+                this.y = y;
+                this.heading = heading;
+                this.nextHeading = heading;
+                this.wander = Math.random() * Math.PI * 2;
+                this.bank = 0;
+                this.neighbors = [];
+                this.span = WING_SPAN_MIN + Math.random() * (WING_SPAN_MAX - WING_SPAN_MIN);
+                this.speedPhase = Math.random() * Math.PI * 2;
+                this.speedRate = Math.PI * 2 / (SPEED_CYCLE_MIN_S + Math.random() * (SPEED_CYCLE_MAX_S - SPEED_CYCLE_MIN_S));
+            }
+        }
+
+        const birds = [];
+        const body = { x: HW, y: HH, expand: 1 };
+        const roost = { x: HW, y: HH, phase: Math.random() * Math.PI * 2 };
+        const grid = new Array(GRID_COLS * GRID_ROWS);
+        let coverageTimer = 0;
+
+        function init() {
+            const rx = W * 0.38;
+            const ry = H * 0.38;
+            const heading = Math.random() * Math.PI * 2;
+            while (birds.length < BIRD_COUNT) {
+                const x = (Math.random() * 2 - 1);
+                const y = (Math.random() * 2 - 1);
+                if (x * x + y * y > 1) continue;
+                birds.push(new Bird(HW + x * rx, HH + y * ry, heading + (Math.random() - 0.5) * 0.8));
+            }
+        }
+
+        function cellOf(x, y) {
+            const c = Math.max(0, Math.min(GRID_COLS - 1, Math.floor(x / CELL) + 1));
+            const r = Math.max(0, Math.min(GRID_ROWS - 1, Math.floor(y / CELL) + 1));
+            return [c, r];
+        }
+
+        function buildGrid() {
+            for (let i = 0; i < grid.length; i++) grid[i] = null;
+            for (const a of birds) {
+                const [c, r] = cellOf(a.x, a.y);
+                const k = r * GRID_COLS + c;
+                a.next = grid[k];
+                grid[k] = a;
+            }
+        }
+
+        const bestD = new Float64Array(NEIGHBORS);
+        const bestB = new Array(NEIGHBORS);
+
+        function findNeighbors(a) {
+            const [c0, r0] = cellOf(a.x, a.y);
+            let count = 0;
+            for (let reach = 1; reach <= 2 && count < NEIGHBORS; reach++) {
+                count = 0;
+                for (let r = r0 - reach; r <= r0 + reach; r++) {
+                    if (r < 0 || r >= GRID_ROWS) continue;
+                    for (let c = c0 - reach; c <= c0 + reach; c++) {
+                        if (c < 0 || c >= GRID_COLS) continue;
+                        for (let b = grid[r * GRID_COLS + c]; b; b = b.next) {
+                            if (b === a) continue;
+                            const dx = b.x - a.x;
+                            const dy = b.y - a.y;
+                            const d = dx * dx + dy * dy;
+                            if (count < NEIGHBORS) {
+                                let i = count++;
+                                while (i > 0 && bestD[i - 1] > d) { bestD[i] = bestD[i - 1]; bestB[i] = bestB[i - 1]; i--; }
+                                bestD[i] = d; bestB[i] = b;
+                            } else if (d < bestD[NEIGHBORS - 1]) {
+                                let i = NEIGHBORS - 1;
+                                while (i > 0 && bestD[i - 1] > d) { bestD[i] = bestD[i - 1]; bestB[i] = bestB[i - 1]; i--; }
+                                bestD[i] = d; bestB[i] = b;
+                            }
+                        }
+                    }
+                }
+            }
+            a.neighbors = bestB.slice(0, count);
+        }
+
+        function updateNeighbors(slice) {
+            buildGrid();
+            for (let i = slice; i < birds.length; i += NEIGHBOR_INTERVAL) findNeighbors(birds[i]);
+        }
+
+        function angleDiff(a, b) {
+            let d = b - a;
+            while (d > Math.PI) d -= Math.PI * 2;
+            while (d < -Math.PI) d += Math.PI * 2;
+            return d;
+        }
+
+        let roostOx = 0, roostOy = 0, roostRx = 0, roostRy = 0;
+
+        function updateBody(dt) {
+            let sx = 0, sy = 0;
+            for (const a of birds) { sx += a.x; sy += a.y; }
+            body.x = sx / birds.length;
+            body.y = sy / birds.length;
+
+            roost.phase += Math.PI * 2 * dt / ROOST_DRIFT_PERIOD_S;
+            roost.x = HW + Math.cos(roost.phase) * ROOST_DRIFT * W;
+            roost.y = HH + Math.sin(roost.phase * 0.7) * ROOST_DRIFT * H;
+
+            const nx = (body.x - roost.x) / HW;
+            const ny = (body.y - roost.y) / HH;
+            const r = Math.hypot(nx, ny) || 0.0001;
+            const ox = -ny / r * ROOST_SPIN * HW;
+            const oy = nx / r * ROOST_SPIN * HH;
+            const ol = Math.hypot(ox, oy) || 1;
+            roostOx = ox / ol * W_ROOST_ORBIT;
+            roostOy = oy / ol * W_ROOST_ORBIT;
+            const k = Math.max(-1, Math.min(1, (ROOST_RING - r) / ROOST_RING)) * W_ROOST_RING;
+            const rl = Math.hypot(nx * HW, ny * HH) || 1;
+            roostRx = nx * HW / rl * k;
+            roostRy = ny * HH / rl * k;
+
+            if (COVERAGE_GUARD) {
+                coverageTimer += dt;
+                if (coverageTimer >= COVERAGE_CHECK_S) {
+                    coverageTimer = 0;
+                    const occ = new Uint8Array(COVERAGE_GRID_COLS * COVERAGE_GRID_ROWS);
+                    for (const a of birds) {
+                        const c = Math.floor(a.x / W * COVERAGE_GRID_COLS);
+                        const rr = Math.floor(a.y / H * COVERAGE_GRID_ROWS);
+                        if (c >= 0 && c < COVERAGE_GRID_COLS && rr >= 0 && rr < COVERAGE_GRID_ROWS) occ[rr * COVERAGE_GRID_COLS + c] = 1;
+                    }
+                    let filled = 0;
+                    for (const o of occ) filled += o;
+                    body.coverage = filled / occ.length;
+                }
+                const target = body.coverage < COVERAGE_FLOOR ? EXPAND_MAX : 1;
+                body.expand += (target - body.expand) * Math.min(1, EXPAND_RATE * dt);
+            }
+        }
+
+        function steer(a, step) {
+            const sep = SEP_DIST * body.expand;
+            const sepSq = sep * sep;
+            let sx = 0, sy = 0, ax = 0, ay = 0, cx = 0, cy = 0;
+            const nb = a.neighbors;
+
+            for (const b of nb) {
+                const dx = a.x - b.x;
+                const dy = a.y - b.y;
+                const dSq = dx * dx + dy * dy;
+                if (dSq < sepSq && dSq > 0.0001) {
+                    const dist = Math.sqrt(dSq);
+                    const f = (sep - dist) / sep;
+                    sx += dx / dist * f;
+                    sy += dy / dist * f;
+                }
+                ax += Math.cos(b.heading);
+                ay += Math.sin(b.heading);
+                cx += b.x;
+                cy += b.y;
+            }
+
+            let tx = Math.cos(a.heading) * 0.5 + sx * W_SEPARATION;
+            let ty = Math.sin(a.heading) * 0.5 + sy * W_SEPARATION;
+
+            if (nb.length) {
+                const al = Math.hypot(ax, ay) || 1;
+                tx += ax / al * W_ALIGNMENT;
+                ty += ay / al * W_ALIGNMENT;
+                const ccx = cx / nb.length - a.x;
+                const ccy = cy / nb.length - a.y;
+                const cl = Math.hypot(ccx, ccy) || 1;
+                tx += ccx / cl * W_COHESION;
+                ty += ccy / cl * W_COHESION;
+            }
+
+            const radius = sep * Math.sqrt(birds.length) * BODY_RADIUS_FACTOR;
+            const bx = body.x - a.x;
+            const by = body.y - a.y;
+            const bd = Math.hypot(bx, by) || 1;
+            if (bd > radius) {
+                const k = Math.min(1, (bd - radius) / radius) * W_BODY;
+                tx += bx / bd * k;
+                ty += by / bd * k;
+            }
+
+            if (ROOST) {
+                tx += roostOx + roostRx;
+                ty += roostOy + roostRy;
+            }
+
+            if (a.x < MARGIN) tx += (MARGIN - a.x) / MARGIN * W_WALL;
+            if (a.x > W - MARGIN) tx -= (a.x - (W - MARGIN)) / MARGIN * W_WALL;
+            if (a.y < MARGIN) ty += (MARGIN - a.y) / MARGIN * W_WALL;
+            if (a.y > H - MARGIN) ty -= (a.y - (H - MARGIN)) / MARGIN * W_WALL;
+
+            a.wander += (Math.random() - 0.5) * WANDER_RATE * step;
+            tx += Math.cos(a.wander) * W_WANDER;
+            ty += Math.sin(a.wander) * W_WANDER;
+
+            const target = Math.atan2(ty, tx);
+            const maxTurn = MAX_TURN * step;
+            const turn = Math.max(-maxTurn, Math.min(maxTurn, angleDiff(a.heading, target)));
+            a.nextHeading = a.heading + turn;
+
+            const bankTarget = turn / maxTurn;
+            a.bank += (bankTarget - a.bank) * Math.min(1, BANK_SMOOTH * step);
+        }
+
+        function update(step) {
+            const dt = step * BASE_FRAME_MS / 1000;
+            updateBody(dt);
+            for (const a of birds) steer(a, step);
+            for (const a of birds) {
+                a.heading = a.nextHeading;
+                const v = SPEED * (CHURN ? 1 + SPEED_VARIATION * Math.sin(a.speedPhase) : 1) * step;
+                a.speedPhase += a.speedRate * dt;
+                a.x += Math.cos(a.heading) * v;
+                a.y += Math.sin(a.heading) * v;
+            }
+        }
+
+        function level(a) {
+            return SHIMMER ? Math.min(SHIMMER_LEVELS - 1, Math.floor(Math.abs(a.bank) * SHIMMER_LEVELS)) : 0;
+        }
+
+        function levelAlpha(l) {
+            return SHIMMER ? Math.min(1, BIRD_ALPHA * (1 + SHIMMER_GAIN * 2 * (l + 0.5) / SHIMMER_LEVELS)) : BIRD_ALPHA;
+        }
+
+        function drawGlow() {
+            gctx.setTransform(1, 0, 0, 1, 0, 0);
+            gctx.globalCompositeOperation = 'source-over';
+            gctx.clearRect(0, 0, glowCanvas.width, glowCanvas.height);
+            gctx.globalCompositeOperation = 'lighter';
+            gctx.setTransform(GLOW_SCALE, 0, 0, GLOW_SCALE, 0, 0);
+            const r = GLOW_RADIUS;
+            gctx.globalAlpha = GLOW_BLOB_ALPHA;
+            for (let i = 0; i < birds.length; i += 4) {
+                const a = birds[i];
+                gctx.drawImage(birdGlow, a.x - r, a.y - r, r * 2, r * 2);
+            }
+            gctx.globalAlpha = 1;
+            ctx.globalAlpha = GLOW_STRENGTH;
+            ctx.imageSmoothingQuality = 'high';
+            ctx.drawImage(glowCanvas, 0, 0, W, H);
+            ctx.globalAlpha = 1;
+        }
+
+        const buckets = Array.from({ length: SHIMMER_LEVELS }, () => []);
+
+        function draw() {
+            ctx.clearRect(0, 0, W, H);
+            if (GLOW) drawGlow();
+
+            for (const b of buckets) b.length = 0;
+            for (const a of birds) buckets[level(a)].push(a);
+
+            ctx.lineWidth = WING_WIDTH;
+            ctx.lineCap = 'round';
+            ctx.lineJoin = 'round';
+            ctx.strokeStyle = BIRD_STYLE;
+            for (let l = 0; l < SHIMMER_LEVELS; l++) {
+                const list = buckets[l];
+                if (!list.length) continue;
+                ctx.globalAlpha = levelAlpha(l);
+                ctx.beginPath();
+                for (const a of list) {
+                    const fx = Math.cos(a.heading);
+                    const fy = Math.sin(a.heading);
+                    const half = a.span / 2;
+                    const sweep = half * WING_SWEEP;
+                    ctx.moveTo(a.x - fx * sweep - fy * half, a.y - fy * sweep + fx * half);
+                    ctx.lineTo(a.x, a.y);
+                    ctx.lineTo(a.x - fx * sweep + fy * half, a.y - fy * sweep - fx * half);
+                }
+                ctx.stroke();
+            }
+            ctx.globalAlpha = 1;
+        }
+
+        let last = performance.now();
+        let frame = 0;
+
+        function animate(now) {
+            requestAnimationFrame(animate);
+            const elapsed = now - last;
+            if (elapsed < FRAME_MS - 2) return;
+            last = now;
+            const step = Math.min(elapsed, 250) / BASE_FRAME_MS;
+
+            updateNeighbors(frame % NEIGHBOR_INTERVAL);
+            frame++;
+            update(step);
+            draw();
+        }
+
+        init();
+        body.coverage = 1;
+        buildGrid();
+        for (const a of birds) findNeighbors(a);
+        requestAnimationFrame(animate);
+    });
+</script>
+</head>
+<body>
+</body>
+</html>

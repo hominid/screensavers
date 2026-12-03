@@ -1,0 +1,471 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><text y=%22.9em%22 font-size=%2290%22>✨</text></svg>">
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Jackdaw Pairs</title>
+<style>
+    body {
+        margin: 0;
+        height: 100vh;
+        background: #001524;
+        overflow: hidden;
+    }
+    canvas {
+        position: fixed;
+        top: 0;
+        left: 0;
+    }
+</style>
+<script>
+    document.addEventListener('DOMContentLoaded', () => {
+        const PAIRS = true;
+        const SHIMMER = true;
+        const GLOW = false;
+        const SILHOUETTE = true;
+        const FLAP = false;
+        const FLOCKS = true;
+        const CHURN = true;
+
+        const TARGET_FPS = 30;
+        const FRAME_MS = 1000 / TARGET_FPS;
+        const BASE_FRAME_MS = 1000 / 60;
+
+        const BIRDS_PER_MEGAPIXEL = 240;
+        const PAIR_FRACTION = 0.1;
+        const NEIGHBORS = 7;
+        const PAIRED_NEIGHBORS = 3;
+        const NEIGHBOR_INTERVAL = 10;
+
+        const SPEED = 0.08;
+        const MAX_TURN = 0.001;
+        const SEP_FACTOR = 0.9;
+        const MARGIN_FACTOR = 0.12;
+
+        const W_SEPARATION = 1.6;
+        const W_ALIGNMENT = 1.0;
+        const W_COHESION = 0.1;
+        const W_PAIR = 3.0;
+        const W_WALL = 2.5;
+        const W_WANDER = 0.5;
+        const WANDER_RATE = 0.004;
+
+        const PAIR_REST = 8;
+        const PAIR_LINE_ALPHA = 0.3;
+
+        const SPEED_VARIATION = 0.18;
+        const SPEED_CYCLE_MIN_S = 30;
+        const SPEED_CYCLE_MAX_S = 60;
+
+        const FLOCK_COUNT = 5;
+        const FLOCK_SPACING = 18;
+        const FLOCK_COHESION = 0.6;
+        const FLOCK_REPEL_FACTOR = 0.9;
+        const W_FLOCK_REPEL = 1.5;
+        const W_FLOCK_CENTER = 1.2;
+        const FLOCK_RADIUS_FACTOR = 0.55;
+
+        const WING_SPAN_MIN = 4;
+        const WING_SPAN_MAX = 6.5;
+        const WING_SWEEP = 0.35;
+        const WING_WIDTH = 1;
+        const FLAP_HZ = 0.4;
+        const FLAP_DEPTH = 0.45;
+        const FLAP_CYCLE_S = 24;
+
+        const BANK_SMOOTH = 0.015;
+        const SHIMMER_GAIN = 0.4;
+
+        const BIRD_RGB = [180, 200, 255];
+        const AMBER_RGB = [255, 190, 110];
+        const BIRD_ALPHA = 0.4;
+        const AMBER_ALPHA = 0.55;
+
+        const GLOW_SCALE = 0.25;
+        const GLOW_RADIUS = 120;
+        const GLOW_BLOB_ALPHA = 0.12;
+        const GLOW_STRENGTH = 0.25;
+
+        const canvas = document.createElement('canvas');
+        const ctx = canvas.getContext('2d');
+        document.body.appendChild(canvas);
+        const glowCanvas = document.createElement('canvas');
+        const gctx = glowCanvas.getContext('2d');
+
+        const W = canvas.width = window.innerWidth;
+        const H = canvas.height = window.innerHeight;
+        glowCanvas.width = Math.ceil(W * GLOW_SCALE);
+        glowCanvas.height = Math.ceil(H * GLOW_SCALE);
+
+        const COUNT = Math.max(40, Math.round(W * H / 1e6 * BIRDS_PER_MEGAPIXEL));
+        const SPACING = Math.sqrt(W * H / COUNT);
+        const SEP_DIST = FLOCKS ? FLOCK_SPACING : SPACING * SEP_FACTOR;
+        const SEP_DIST_SQ = SEP_DIST * SEP_DIST;
+        const MARGIN = Math.min(W, H) * MARGIN_FACTOR;
+        const COHESION = FLOCKS ? FLOCK_COHESION : W_COHESION;
+        const FLOCK_REPEL_DIST = Math.sqrt(W * H / FLOCK_COUNT) * FLOCK_REPEL_FACTOR;
+
+        const BIRD_STYLE = `rgb(${BIRD_RGB.join(', ')})`;
+        const AMBER_STYLE = `rgb(${AMBER_RGB.join(', ')})`;
+        const PAIR_LINE_STYLE = `rgba(${AMBER_RGB.join(', ')}, ${PAIR_LINE_ALPHA})`;
+
+        function makeGlowSprite(rgb) {
+            const s = document.createElement('canvas');
+            s.width = s.height = 64;
+            const g = s.getContext('2d');
+            const grad = g.createRadialGradient(32, 32, 0, 32, 32, 32);
+            const c = rgb.join(', ');
+            [[0, 1], [0.2, 0.75], [0.4, 0.4], [0.6, 0.15], [0.8, 0.04], [1, 0]]
+                .forEach(([o, a]) => grad.addColorStop(o, `rgba(${c}, ${a})`));
+            g.fillStyle = grad;
+            g.fillRect(0, 0, 64, 64);
+            return s;
+        }
+
+        const birdGlow = makeGlowSprite(BIRD_RGB);
+        const amberGlow = makeGlowSprite(AMBER_RGB);
+
+        class Bird {
+            constructor(x, y, heading) {
+                this.x = x;
+                this.y = y;
+                this.heading = heading;
+                this.wander = Math.random() * Math.PI * 2;
+                this.size = Math.random() * 2 + 1;
+                this.bank = 0;
+                this.partner = null;
+                this.neighbors = [];
+                this.flock = 0;
+                this.span = WING_SPAN_MIN + Math.random() * (WING_SPAN_MAX - WING_SPAN_MIN);
+                this.flapPhase = Math.random() * Math.PI * 2;
+                this.flapCycle = Math.random() * Math.PI * 2;
+                this.flapRate = FLAP_HZ * (0.85 + Math.random() * 0.3);
+                this.speedPhase = Math.random() * Math.PI * 2;
+                this.speedRate = Math.PI * 2 / (SPEED_CYCLE_MIN_S + Math.random() * (SPEED_CYCLE_MAX_S - SPEED_CYCLE_MIN_S));
+            }
+        }
+
+        let birds = [];
+        let flocks = [];
+
+        function spawnPositions(n) {
+            const cols = Math.max(1, Math.round(Math.sqrt(n * W / H)));
+            const rows = Math.ceil(n / cols);
+            const cw = W / cols;
+            const ch = H / rows;
+            const cells = [];
+            for (let r = 0; r < rows; r++) {
+                for (let c = 0; c < cols; c++) cells.push([(c + 0.2 + Math.random() * 0.6) * cw, (r + 0.2 + Math.random() * 0.6) * ch]);
+            }
+            for (let i = cells.length - 1; i > 0; i--) {
+                const j = Math.floor(Math.random() * (i + 1));
+                [cells[i], cells[j]] = [cells[j], cells[i]];
+            }
+            return cells.slice(0, n);
+        }
+
+        function init() {
+            const pairCount = PAIRS ? Math.round(COUNT * PAIR_FRACTION / 2) : 0;
+            const singles = COUNT - pairCount * 2;
+            const units = singles + pairCount;
+            const nFlocks = FLOCKS ? FLOCK_COUNT : 1;
+            const centers = FLOCKS ? spawnPositions(nFlocks) : [];
+            const spots = FLOCKS ? null : spawnPositions(units);
+            const baseHeading = Math.random() * Math.PI * 2;
+            flocks = [];
+            for (let f = 0; f < nFlocks; f++) {
+                flocks.push({ x: 0, y: 0, n: 0, heading: FLOCKS ? Math.random() * Math.PI * 2 : baseHeading });
+            }
+
+            const order = [];
+            for (let i = 0; i < units; i++) order.push(i);
+            for (let i = order.length - 1; i > 0; i--) {
+                const j = Math.floor(Math.random() * (i + 1));
+                [order[i], order[j]] = [order[j], order[i]];
+            }
+
+            order.forEach((u, k) => {
+                const f = FLOCKS ? k % nFlocks : 0;
+                const flock = flocks[f];
+                let x, y, heading;
+                if (FLOCKS) {
+                    const [cx, cy] = centers[f];
+                    const a = Math.random() * Math.PI * 2;
+                    const r = Math.sqrt(Math.random()) * FLOCK_SPACING * Math.sqrt(units / nFlocks) * 0.6;
+                    x = cx + Math.cos(a) * r;
+                    y = cy + Math.sin(a) * r;
+                    heading = flock.heading + (Math.random() - 0.5) * 0.6;
+                } else {
+                    [x, y] = spots[k];
+                    heading = baseHeading + (Math.random() - 0.5) * Math.PI * 1.5;
+                }
+                const a = new Bird(x, y, heading);
+                a.flock = f;
+                birds.push(a);
+                if (u >= singles) {
+                    const off = heading + Math.PI / 2;
+                    const b = new Bird(x + Math.cos(off) * PAIR_REST, y + Math.sin(off) * PAIR_REST, heading);
+                    b.flock = f;
+                    b.speedPhase = a.speedPhase;
+                    b.speedRate = a.speedRate;
+                    a.partner = b;
+                    b.partner = a;
+                    a.lead = true;
+                    birds.push(b);
+                }
+            });
+        }
+
+        function updateNeighbors() {
+            const n = birds.length;
+            const d = new Float64Array(n);
+            const idx = new Array(n);
+            for (let i = 0; i < n; i++) {
+                const a = birds[i];
+                for (let j = 0; j < n; j++) {
+                    const b = birds[j];
+                    const dx = b.x - a.x;
+                    const dy = b.y - a.y;
+                    d[j] = (i === j || b === a.partner || (FLOCKS && b.flock !== a.flock)) ? Infinity : dx * dx + dy * dy;
+                    idx[j] = j;
+                }
+                const k = a.partner ? PAIRED_NEIGHBORS : NEIGHBORS;
+                idx.sort((p, q) => d[p] - d[q]);
+                a.neighbors = idx.slice(0, k).filter(j => d[j] !== Infinity).map(j => birds[j]);
+            }
+        }
+
+        function angleDiff(a, b) {
+            let d = b - a;
+            while (d > Math.PI) d -= Math.PI * 2;
+            while (d < -Math.PI) d += Math.PI * 2;
+            return d;
+        }
+
+        function steer(a, step) {
+            let sx = 0, sy = 0;
+            let ax = 0, ay = 0;
+            let cx = 0, cy = 0;
+            const nb = a.neighbors;
+
+            for (const b of nb) {
+                const dx = a.x - b.x;
+                const dy = a.y - b.y;
+                const dSq = dx * dx + dy * dy;
+                if (dSq < SEP_DIST_SQ && dSq > 0.0001) {
+                    const dist = Math.sqrt(dSq);
+                    const f = (SEP_DIST - dist) / SEP_DIST;
+                    sx += dx / dist * f;
+                    sy += dy / dist * f;
+                }
+                ax += Math.cos(b.heading);
+                ay += Math.sin(b.heading);
+                cx += b.x;
+                cy += b.y;
+            }
+
+            let tx = Math.cos(a.heading) * 0.5;
+            let ty = Math.sin(a.heading) * 0.5;
+
+            tx += sx * W_SEPARATION;
+            ty += sy * W_SEPARATION;
+
+            if (nb.length) {
+                const al = Math.hypot(ax, ay) || 1;
+                tx += ax / al * W_ALIGNMENT;
+                ty += ay / al * W_ALIGNMENT;
+                const ccx = cx / nb.length - a.x;
+                const ccy = cy / nb.length - a.y;
+                const cl = Math.hypot(ccx, ccy) || 1;
+                tx += ccx / cl * COHESION;
+                ty += ccy / cl * COHESION;
+            }
+
+            if (a.partner) {
+                const p = a.partner;
+                const dx = p.x - a.x;
+                const dy = p.y - a.y;
+                const dist = Math.hypot(dx, dy) || 1;
+                const spring = Math.max(-1, Math.min(3, (dist - PAIR_REST) / PAIR_REST));
+                tx += dx / dist * spring * W_PAIR + Math.cos(p.heading) * W_PAIR * 0.5;
+                ty += dy / dist * spring * W_PAIR + Math.sin(p.heading) * W_PAIR * 0.5;
+            }
+
+            if (FLOCKS) {
+                const own = flocks[a.flock];
+                const radius = FLOCK_SPACING * Math.sqrt(own.n) * FLOCK_RADIUS_FACTOR;
+                const ox = own.x - a.x;
+                const oy = own.y - a.y;
+                const od = Math.hypot(ox, oy) || 1;
+                if (od > radius) {
+                    const k = Math.min(1, (od - radius) / radius) * W_FLOCK_CENTER;
+                    tx += ox / od * k;
+                    ty += oy / od * k;
+                }
+                for (let f = 0; f < flocks.length; f++) {
+                    if (f === a.flock) continue;
+                    const o = flocks[f];
+                    const dx = own.x - o.x;
+                    const dy = own.y - o.y;
+                    const dist = Math.hypot(dx, dy) || 1;
+                    if (dist < FLOCK_REPEL_DIST) {
+                        const k = (FLOCK_REPEL_DIST - dist) / FLOCK_REPEL_DIST * W_FLOCK_REPEL;
+                        tx += dx / dist * k;
+                        ty += dy / dist * k;
+                    }
+                }
+            }
+
+            if (a.x < MARGIN) tx += (MARGIN - a.x) / MARGIN * W_WALL;
+            if (a.x > W - MARGIN) tx -= (a.x - (W - MARGIN)) / MARGIN * W_WALL;
+            if (a.y < MARGIN) ty += (MARGIN - a.y) / MARGIN * W_WALL;
+            if (a.y > H - MARGIN) ty -= (a.y - (H - MARGIN)) / MARGIN * W_WALL;
+
+            a.wander += (Math.random() - 0.5) * WANDER_RATE * step;
+            tx += Math.cos(a.wander) * W_WANDER;
+            ty += Math.sin(a.wander) * W_WANDER;
+
+            const target = Math.atan2(ty, tx);
+            const maxTurn = MAX_TURN * step;
+            const turn = Math.max(-maxTurn, Math.min(maxTurn, angleDiff(a.heading, target)));
+            a.nextHeading = a.heading + turn;
+
+            const bankTarget = turn / maxTurn;
+            a.bank += (bankTarget - a.bank) * Math.min(1, BANK_SMOOTH * step);
+        }
+
+        function updateFlocks() {
+            for (const f of flocks) { f.x = 0; f.y = 0; f.n = 0; }
+            for (const a of birds) {
+                const f = flocks[a.flock];
+                f.x += a.x; f.y += a.y; f.n++;
+            }
+            for (const f of flocks) {
+                if (f.n) { f.x /= f.n; f.y /= f.n; }
+            }
+        }
+
+        function update(step) {
+            if (FLOCKS) updateFlocks();
+            for (const a of birds) steer(a, step);
+            const dt = step * BASE_FRAME_MS / 1000;
+            for (const a of birds) {
+                a.heading = a.nextHeading;
+                const v = SPEED * (CHURN ? 1 + SPEED_VARIATION * Math.sin(a.speedPhase) : 1) * step;
+                a.speedPhase += a.speedRate * dt;
+                a.x += Math.cos(a.heading) * v;
+                a.y += Math.sin(a.heading) * v;
+                a.flapPhase += a.flapRate * Math.PI * 2 * dt;
+                a.flapCycle += Math.PI * 2 * dt / FLAP_CYCLE_S;
+            }
+        }
+
+        function birdAlpha(a) {
+            const base = a.partner ? AMBER_ALPHA : BIRD_ALPHA;
+            return SHIMMER ? Math.min(1, base * (1 + SHIMMER_GAIN * Math.abs(a.bank) * 2)) : base;
+        }
+
+        function drawGlow() {
+            gctx.setTransform(1, 0, 0, 1, 0, 0);
+            gctx.globalCompositeOperation = 'source-over';
+            gctx.clearRect(0, 0, glowCanvas.width, glowCanvas.height);
+            gctx.globalCompositeOperation = 'lighter';
+            gctx.setTransform(GLOW_SCALE, 0, 0, GLOW_SCALE, 0, 0);
+            const r = GLOW_RADIUS;
+            for (const a of birds) {
+                gctx.globalAlpha = Math.min(1, GLOW_BLOB_ALPHA * birdAlpha(a));
+                gctx.drawImage(a.partner ? amberGlow : birdGlow, a.x - r, a.y - r, r * 2, r * 2);
+            }
+            gctx.globalAlpha = 1;
+            ctx.globalAlpha = GLOW_STRENGTH;
+            ctx.imageSmoothingQuality = 'high';
+            ctx.drawImage(glowCanvas, 0, 0, W, H);
+            ctx.globalAlpha = 1;
+        }
+
+        function wingFactor(a) {
+            if (!FLAP) return 1;
+            const env = Math.max(0, Math.min(1, Math.sin(a.flapCycle) * 2));
+            return 1 - FLAP_DEPTH * env * (0.5 - 0.5 * Math.cos(a.flapPhase));
+        }
+
+        function drawBird(a) {
+            const fx = Math.cos(a.heading);
+            const fy = Math.sin(a.heading);
+            const lx = -fy;
+            const ly = fx;
+            const half = a.span / 2;
+            const reach = half * wingFactor(a);
+            const sweep = half * WING_SWEEP;
+            const bx = a.x - fx * sweep;
+            const by = a.y - fy * sweep;
+            ctx.beginPath();
+            ctx.moveTo(bx + lx * reach, by + ly * reach);
+            ctx.quadraticCurveTo(a.x + lx * reach * 0.45 + fx * sweep * 0.5, a.y + ly * reach * 0.45 + fy * sweep * 0.5, a.x, a.y);
+            ctx.quadraticCurveTo(a.x - lx * reach * 0.45 + fx * sweep * 0.5, a.y - ly * reach * 0.45 + fy * sweep * 0.5, bx - lx * reach, by - ly * reach);
+            ctx.moveTo(a.x + fx * half * 0.35, a.y + fy * half * 0.35);
+            ctx.lineTo(a.x - fx * half * 0.45, a.y - fy * half * 0.45);
+            ctx.stroke();
+        }
+
+        function draw() {
+            ctx.clearRect(0, 0, W, H);
+            if (GLOW) drawGlow();
+
+            if (PAIRS) {
+                ctx.strokeStyle = PAIR_LINE_STYLE;
+                ctx.lineWidth = 1;
+                ctx.beginPath();
+                for (const a of birds) {
+                    if (a.lead) {
+                        ctx.moveTo(a.x, a.y);
+                        ctx.lineTo(a.partner.x, a.partner.y);
+                    }
+                }
+                ctx.stroke();
+            }
+
+            ctx.lineWidth = WING_WIDTH;
+            ctx.lineCap = 'round';
+            ctx.lineJoin = 'round';
+            for (const a of birds) {
+                ctx.globalAlpha = birdAlpha(a);
+                if (SILHOUETTE) {
+                    ctx.strokeStyle = a.partner ? AMBER_STYLE : BIRD_STYLE;
+                    drawBird(a);
+                } else {
+                    ctx.fillStyle = a.partner ? AMBER_STYLE : BIRD_STYLE;
+                    ctx.beginPath();
+                    ctx.arc(a.x, a.y, a.size, 0, Math.PI * 2);
+                    ctx.fill();
+                }
+            }
+            ctx.globalAlpha = 1;
+        }
+
+        let last = performance.now();
+        let frame = 0;
+
+        function animate(now) {
+            requestAnimationFrame(animate);
+            const elapsed = now - last;
+            if (elapsed < FRAME_MS - 2) return;
+            last = now;
+            const step = Math.min(elapsed, 250) / BASE_FRAME_MS;
+
+            if (frame % NEIGHBOR_INTERVAL === 0) updateNeighbors();
+            frame++;
+            update(step);
+            draw();
+        }
+
+        init();
+        updateNeighbors();
+        requestAnimationFrame(animate);
+    });
+</script>
+</head>
+<body>
+</body>
+</html>

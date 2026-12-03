@@ -1,0 +1,473 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Raven Pair</title>
+<style>
+    body {
+        margin: 0;
+        height: 100vh;
+        background: #060d18;
+        overflow: hidden;
+    }
+    canvas {
+        position: fixed;
+        top: 0;
+        left: 0;
+    }
+</style>
+<script>
+    document.addEventListener('DOMContentLoaded', () => {
+        const RIM = true;
+        const FEET = true;
+        const ROLLS = true;
+        const ELEVATOR = true;
+        const GLINT = true;
+
+        const TARGET_FPS = 30;
+        const FRAME_MS = 1000 / TARGET_FPS;
+
+        const BIRD_SIZE = 0.075;
+        const FAR_BIRD_SCALE = 0.86;
+        const SEPARATION_MIN = 1.5;
+        const SEPARATION_MAX = 2.5;
+        const SEPARATION_PERIOD = 140;
+        const WANDER_X = 0.16;
+        const WANDER_Y = 0.1;
+        const WANDER_PERIOD = 900;
+        const VIEW_TILT = 0.5;
+        const HEADING = Math.PI - 0.55;
+
+        const WOBBLE_BANK = 0.07;
+        const WOBBLE_PITCH = 0.04;
+        const WOBBLE_YAW = 0.06;
+        const STROKE_GAP_MIN = 30;
+        const STROKE_GAP_MAX = 80;
+        const STROKE_SECONDS = 3.5;
+        const STROKE_AMPLITUDE = 26;
+
+        const EVENT_GAP_MIN = 90;
+        const EVENT_GAP_MAX = 240;
+        const FIRST_EVENT_MIN = 20;
+        const FIRST_EVENT_MAX = 45;
+        const ELEVATOR_SHARE = 0.5;
+        const RISE_SECONDS = 14;
+        const STALL_SECONDS = 5;
+        const SETTLE_SECONDS = 16;
+        const ELEVATOR_HEIGHT = 0.7;
+        const STALL_PITCH = 0.2;
+        const ELEVATOR_REPEAT = 0.5;
+        const ELEVATOR_PAUSE_MIN = 6;
+        const ELEVATOR_PAUSE_MAX = 15;
+        const FOLD_SECONDS = 2.5;
+        const ROLL_SECONDS = 4;
+        const INVERTED_SECONDS = 10;
+        const GLIDE_MIN = 12;
+        const GLIDE_MAX = 30;
+        const CHAIN_CHANCE = 0.62;
+        const LEFT_BIAS = 0.6;
+        const ROLL_DIP = 0.5;
+        const FOLD_SWEEP = 0.35;
+
+        const SKY_TOP = [4, 8, 15];
+        const SKY_HORIZON = [12, 22, 36];
+        const RIM_RGB = [3, 6, 10];
+        const BODY_RGB = [5, 6, 9];
+        const SHEEN_RGB = [64, 68, 78];
+        const UNDER_RGB = [30, 32, 37];
+        const GLINT_RGB = [70, 96, 170];
+        const SHEEN_POWER = 2.6;
+        const GLINT_POWER = 28;
+        const GLINT_STRENGTH = 0.9;
+        const LIGHT = [-0.35, -0.85, -0.4];
+
+        const W = window.innerWidth;
+        const H = window.innerHeight;
+
+        const bg = document.createElement('canvas');
+        bg.width = W;
+        bg.height = H;
+        document.body.appendChild(bg);
+        const canvas = document.createElement('canvas');
+        canvas.width = W;
+        canvas.height = H;
+        document.body.appendChild(canvas);
+        const ctx = canvas.getContext('2d');
+
+        const rand = (a, b) => a + Math.random() * (b - a);
+        const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+        const smooth = v => {
+            const t = clamp(v, 0, 1);
+            return t * t * (3 - 2 * t);
+        };
+        const norm = v => {
+            const l = Math.hypot(v[0], v[1], v[2]) || 1;
+            return [v[0] / l, v[1] / l, v[2] / l];
+        };
+        const L = norm(LIGHT);
+        const HALF = norm([L[0], L[1], L[2] - 1]);
+
+        function drawBackground() {
+            const g = bg.getContext('2d');
+            const grad = g.createLinearGradient(0, 0, 0, H);
+            grad.addColorStop(0, `rgb(${SKY_TOP.join(', ')})`);
+            grad.addColorStop(0.75, `rgb(${SKY_HORIZON.map((v, i) => Math.round((v + SKY_TOP[i]) / 2)).join(', ')})`);
+            grad.addColorStop(1, `rgb(${SKY_HORIZON.join(', ')})`);
+            g.fillStyle = grad;
+            g.fillRect(0, 0, W, H);
+            if (!RIM) return;
+            const base = H * 0.86;
+            const pts = [];
+            const n = 64;
+            let level = 0;
+            for (let i = 0; i <= n; i++) {
+                if (Math.random() < 0.12) level = rand(-0.03, 0.025);
+                const jag = Math.random() < 0.3 ? rand(0, 0.006) : 0;
+                pts.push([(i / n) * W, base + (level + jag) * H]);
+            }
+            g.fillStyle = `rgb(${RIM_RGB.join(', ')})`;
+            g.beginPath();
+            g.moveTo(0, H);
+            for (const [x, y] of pts) g.lineTo(x, y);
+            g.lineTo(W, H);
+            g.closePath();
+            g.fill();
+        }
+
+        const nodes = [];
+        const faces = [];
+        const add = (x, y, z) => nodes.push([x, y, z]) - 1;
+
+        const beak = add(40, 1, 0);
+        const crownL = add(26, -5, 4);
+        const crownR = add(26, -5, -4);
+        const nape = add(17, -4, 0);
+        const throatL = add(24, 5, 4);
+        const throatR = add(24, 5, -4);
+        const spineU = add(6, -6, 0);
+        const spineL = add(-22, -3, 0);
+        const chestL = add(10, 7, 9);
+        const chestR = add(10, 7, -9);
+        const bellyL = add(-12, 5, 7);
+        const bellyR = add(-12, 5, -7);
+        const tailBaseL = add(-24, 0, 6);
+        const tailBaseR = add(-24, 0, -6);
+        const tailMidL = add(-52, 0, 14);
+        const tailMidR = add(-52, 0, -14);
+        const tailTip = add(-74, 0, 0);
+
+        faces.push(
+            [beak, crownL, nape, throatL],
+            [beak, crownR, nape, throatR],
+            [crownL, crownR, beak],
+            [throatL, throatR, beak],
+            [nape, spineU, chestL, throatL],
+            [nape, spineU, chestR, throatR],
+            [spineU, spineL, bellyL, chestL],
+            [spineU, spineL, bellyR, chestR],
+            [throatL, chestL, bellyL, tailBaseL, tailBaseR, bellyR, chestR, throatR],
+            [spineL, tailBaseL, tailMidL, tailTip],
+            [spineL, tailBaseR, tailMidR, tailTip]
+        );
+
+        const FINGER_TIPS = [[-8, 104], [-17, 103], [-25, 98], [-31, 90]];
+        const HAND_FRONT = [2, 78];
+        const HAND_BACK = [-24, 68];
+
+        for (const s of [1, -1]) {
+            const sh = add(4, -3, 9 * s);
+            const el = add(6, -3, 32 * s);
+            const wr = add(4, -3, 54 * s);
+            const trIn = add(-17, -2, 11 * s);
+            const trMid = add(-24, -2, 32 * s);
+            const hb = add(-23, -2, 62 * s);
+            const hand = [wr];
+            const fingers = [];
+            for (let i = 0; i < 4; i++) {
+                const at = u => [
+                    HAND_FRONT[0] + (HAND_BACK[0] - HAND_FRONT[0]) * u,
+                    HAND_FRONT[1] + (HAND_BACK[1] - HAND_FRONT[1]) * u
+                ];
+                const f = at(i / 4 + 0.03);
+                const b = at((i + 1) / 4 - 0.03);
+                const bf = add(f[0], -3, f[1] * s);
+                const bb = add(b[0], -3, b[1] * s);
+                const tip = add(FINGER_TIPS[i][0], -3, FINGER_TIPS[i][1] * s);
+                hand.push(bf, bb);
+                fingers.push([bf, tip, bb]);
+            }
+            hand.push(hb);
+            faces.push([sh, el, trMid, trIn], [el, wr, hb, trMid], hand, ...fingers);
+        }
+
+        const legs = [
+            { hip: [-8, 5, 3], down: [-12, 20, 3.5], up: [-24, 5, 3] },
+            { hip: [-8, 5, -3], down: [-12, 20, -3.5], up: [-24, 5, -3] }
+        ];
+
+        const weights = nodes.map(([, , z]) => Math.pow(clamp((Math.abs(z) - 9) / 95, 0, 1), 1.2));
+
+        function makeBird(depth, offset) {
+            return {
+                depth,
+                offset,
+                phases: [rand(0, 7), rand(0, 7), rand(0, 7), rand(0, 7)],
+                stroke: -1,
+                nextStroke: rand(STROKE_GAP_MIN * 0.3, STROKE_GAP_MAX),
+                roll: 0,
+                fold: 0,
+                dip: 0,
+                lift: 0,
+                tilt: 0,
+                feet: 1,
+                pts: nodes.map(() => [0, 0, 0]),
+                legPts: []
+            };
+        }
+
+        const birds = [makeBird(1, -1), makeBird(FAR_BIRD_SCALE, 1)];
+        const span = Math.max(W, H) * BIRD_SIZE;
+        const unit = span / 210;
+
+        let event = null;
+        let nextEvent = rand(FIRST_EVENT_MIN, FIRST_EVENT_MAX);
+
+        function startRoll(bird) {
+            return {
+                bird,
+                dir: Math.random() < LEFT_BIAS ? -1 : 1,
+                phase: 'roll',
+                t: 0
+            };
+        }
+
+        function startElevator(bird) {
+            return { bird, phase: 'elevator', t: 0 };
+        }
+
+        function startEvent() {
+            const bird = birds[Math.random() < 0.5 ? 0 : 1];
+            if (ELEVATOR && (!ROLLS || Math.random() < ELEVATOR_SHARE)) return startElevator(bird);
+            return ROLLS ? startRoll(bird) : null;
+        }
+
+        function updateEvent(dt) {
+            if (!ROLLS && !ELEVATOR) return;
+            if (!event) {
+                nextEvent -= dt;
+                if (nextEvent <= 0) {
+                    event = startEvent();
+                }
+                return;
+            }
+            event.t += dt;
+            const b = event.bird;
+            if (event.phase === 'elevator') {
+                const t = event.t;
+                const t1 = RISE_SECONDS;
+                const t2 = t1 + STALL_SECONDS;
+                const t3 = t2 + SETTLE_SECONDS;
+                b.lift = smooth(t / t1) * (1 - smooth((t - t2) / SETTLE_SECONDS));
+                b.tilt = Math.sin(clamp((t - t1 * 0.6) / (t2 - t1 * 0.6 + SETTLE_SECONDS * 0.3), 0, 1) * Math.PI);
+                b.feet = 1 - Math.sin(clamp(t / (t2 + SETTLE_SECONDS * 0.5), 0, 1) * Math.PI);
+                if (t >= t3) {
+                    b.lift = 0;
+                    b.tilt = 0;
+                    b.feet = 1;
+                    event.phase = 'glide';
+                    event.t = 0;
+                    event.wait = rand(ELEVATOR_PAUSE_MIN, ELEVATOR_PAUSE_MAX);
+                    event.again = Math.random() < ELEVATOR_REPEAT;
+                    event.kind = 'elevator';
+                }
+            } else if (event.phase === 'roll') {
+                const total = FOLD_SECONDS * 2 + ROLL_SECONDS * 2 + INVERTED_SECONDS;
+                const t = event.t;
+                b.fold = smooth(t / FOLD_SECONDS) * (1 - smooth((t - total + FOLD_SECONDS) / FOLD_SECONDS));
+                const t1 = FOLD_SECONDS;
+                const t2 = t1 + ROLL_SECONDS;
+                const t3 = t2 + INVERTED_SECONDS;
+                const t4 = t3 + ROLL_SECONDS;
+                const inv = smooth((t - t1) / ROLL_SECONDS) * (1 - smooth((t - t3) / ROLL_SECONDS));
+                b.roll = event.dir * Math.PI * inv;
+                b.dip = Math.sin(clamp((t - t1) / (t4 - t1), 0, 1) * Math.PI);
+                b.feet = 1 - Math.max(b.fold, inv);
+                if (t >= total) {
+                    b.roll = 0;
+                    b.fold = 0;
+                    b.dip = 0;
+                    b.feet = 1;
+                    event.phase = 'glide';
+                    event.t = 0;
+                    event.wait = rand(GLIDE_MIN, GLIDE_MAX);
+                    event.again = Math.random() < CHAIN_CHANCE;
+                    event.kind = 'roll';
+                }
+            } else if (event.t >= event.wait) {
+                if (event.again) {
+                    event = event.kind === 'elevator' ? startElevator(b) : startRoll(b);
+                } else {
+                    event = null;
+                    nextEvent = rand(EVENT_GAP_MIN, EVENT_GAP_MAX);
+                }
+            }
+        }
+
+        function updateStroke(b, dt) {
+            if (b.stroke >= 0) {
+                b.stroke += dt / STROKE_SECONDS;
+                if (b.stroke >= 1) b.stroke = -1;
+                return;
+            }
+            b.nextStroke -= dt;
+            if (b.nextStroke <= 0 && b.fold === 0 && b.roll === 0 && b.lift === 0) {
+                b.stroke = 0;
+                b.nextStroke = rand(STROKE_GAP_MIN, STROKE_GAP_MAX);
+            }
+        }
+
+        function transform(b, p, rot, out) {
+            let [x, y, z] = p;
+            const [cb, sb, cp, sp, cy, sy, ct, st] = rot;
+            const y1 = y * cb - z * sb;
+            const z1 = y * sb + z * cb;
+            const x2 = x * cp - y1 * sp;
+            const y2 = x * sp + y1 * cp;
+            const x3 = x2 * cy - z1 * sy;
+            const z3 = x2 * sy + z1 * cy;
+            out[0] = x3;
+            out[1] = y2 * ct - z3 * st;
+            out[2] = y2 * st + z3 * ct;
+            return out;
+        }
+
+        function pose(b, t) {
+            const ph = b.phases;
+            const bank = b.roll + WOBBLE_BANK * (Math.sin(t / 9.1 + ph[0]) * 0.7 + Math.sin(t / 4.3 + ph[1]) * 0.3);
+            const pitch = WOBBLE_PITCH * Math.sin(t / 11.7 + ph[2]) - STALL_PITCH * b.tilt;
+            const yaw = HEADING + WOBBLE_YAW * Math.sin(t / 23 + ph[3]);
+            const rot = [
+                Math.cos(bank), Math.sin(bank),
+                Math.cos(pitch), Math.sin(pitch),
+                Math.cos(yaw), Math.sin(yaw),
+                Math.cos(VIEW_TILT), Math.sin(VIEW_TILT)
+            ];
+            const stroke = b.stroke >= 0 ? Math.sin(b.stroke * Math.PI * 2) * Math.sin(b.stroke * Math.PI) : 0;
+            const tmp = [0, 0, 0];
+            nodes.forEach((n, i) => {
+                const w = weights[i];
+                const az = Math.abs(n[2]);
+                tmp[0] = n[0] - Math.max(0, az - 20) * 0.45 * b.fold;
+                tmp[1] = n[1] - stroke * STROKE_AMPLITUDE * w;
+                tmp[2] = n[2] * (1 - FOLD_SWEEP * b.fold * Math.min(1, az / 40));
+                transform(b, tmp, rot, b.pts[i]);
+            });
+            b.up = transform(b, [0, -1, 0], rot, [0, 0, 0]);
+            b.legPts = FEET ? legs.map(l => {
+                const f = b.feet;
+                const foot = [
+                    l.up[0] + (l.down[0] - l.up[0]) * f,
+                    l.up[1] + (l.down[1] - l.up[1]) * f,
+                    l.up[2] + (l.down[2] - l.up[2]) * f
+                ];
+                return [transform(b, l.hip, rot, [0, 0, 0]), transform(b, foot, rot, [0, 0, 0])];
+            }) : [];
+        }
+
+        function shade(b, pts) {
+            let nx = 0, ny = 0, nz = 0;
+            for (let i = 0; i < pts.length; i++) {
+                const a = pts[i];
+                const c = pts[(i + 1) % pts.length];
+                nx += (a[1] - c[1]) * (a[2] + c[2]);
+                ny += (a[2] - c[2]) * (a[0] + c[0]);
+                nz += (a[0] - c[0]) * (a[1] + c[1]);
+            }
+            const l = Math.hypot(nx, ny, nz) || 1;
+            nx /= l; ny /= l; nz /= l;
+            if (nz > 0) { nx = -nx; ny = -ny; nz = -nz; }
+            const top = nx * b.up[0] + ny * b.up[1] + nz * b.up[2] > 0;
+            const diff = Math.max(0, nx * L[0] + ny * L[1] + nz * L[2]);
+            const rgb = BODY_RGB.slice();
+            if (top) {
+                const s = Math.pow(diff, SHEEN_POWER);
+                const g = GLINT ? Math.pow(Math.max(0, nx * HALF[0] + ny * HALF[1] + nz * HALF[2]), GLINT_POWER) * GLINT_STRENGTH : 0;
+                for (let i = 0; i < 3; i++) rgb[i] += SHEEN_RGB[i] * s * (1 - g) + GLINT_RGB[i] * g;
+            } else {
+                for (let i = 0; i < 3; i++) rgb[i] += UNDER_RGB[i] * diff;
+            }
+            return `rgb(${Math.round(rgb[0])}, ${Math.round(rgb[1])}, ${Math.round(rgb[2])})`;
+        }
+
+        function drawBird(b, X, Y) {
+            const k = unit * b.depth;
+            ctx.lineJoin = 'round';
+            ctx.lineCap = 'round';
+            if (b.legPts.length) {
+                ctx.strokeStyle = `rgb(${BODY_RGB.join(', ')})`;
+                ctx.lineWidth = Math.max(1, 2.2 * k);
+                for (const [h, f] of b.legPts) {
+                    ctx.beginPath();
+                    ctx.moveTo(X + h[0] * k, Y + h[1] * k);
+                    ctx.lineTo(X + f[0] * k, Y + f[1] * k);
+                    ctx.stroke();
+                }
+            }
+            const list = faces.map(f => {
+                const pts = f.map(i => b.pts[i]);
+                let z = 0;
+                for (const p of pts) z += p[2];
+                return { pts, z: z / pts.length };
+            }).sort((a, c) => c.z - a.z);
+            ctx.lineWidth = 0.8;
+            for (const { pts } of list) {
+                const col = shade(b, pts);
+                ctx.fillStyle = col;
+                ctx.strokeStyle = col;
+                ctx.beginPath();
+                ctx.moveTo(X + pts[0][0] * k, Y + pts[0][1] * k);
+                for (let i = 1; i < pts.length; i++) ctx.lineTo(X + pts[i][0] * k, Y + pts[i][1] * k);
+                ctx.closePath();
+                ctx.fill();
+                ctx.stroke();
+            }
+        }
+
+        const wanderPhase = [rand(0, 7), rand(0, 7), rand(0, 7)];
+        let clock = 0;
+        let last = -Infinity;
+
+        function animate(now) {
+            requestAnimationFrame(animate);
+            if (now - last < FRAME_MS - 2) return;
+            const dt = last === -Infinity ? FRAME_MS / 1000 : Math.min(0.1, (now - last) / 1000);
+            last = now;
+            clock += dt;
+
+            updateEvent(dt);
+            const w = (Math.PI * 2) / WANDER_PERIOD;
+            const cx = W * (0.5 + WANDER_X * Math.sin(clock * w + wanderPhase[0]));
+            const cy = H * (0.42 + WANDER_Y * Math.sin(clock * w * 1.37 + wanderPhase[1]));
+            const sep = span * (SEPARATION_MIN + (SEPARATION_MAX - SEPARATION_MIN) * (0.5 + 0.5 * Math.sin((clock * Math.PI * 2) / SEPARATION_PERIOD + wanderPhase[2])));
+            const ang = 0.35 * Math.sin(clock * w * 2.3 + wanderPhase[2]);
+
+            ctx.clearRect(0, 0, W, H);
+            for (const b of [birds[1], birds[0]]) {
+                updateStroke(b, dt);
+                pose(b, clock);
+                const half = (sep / 2) * b.offset;
+                const X = cx + Math.cos(ang) * half;
+                const Y = cy + Math.sin(ang) * half * 0.6 + (b.dip * ROLL_DIP - b.lift * ELEVATOR_HEIGHT) * span;
+                drawBird(b, X, Y);
+            }
+        }
+
+        drawBackground();
+        requestAnimationFrame(animate);
+    });
+</script>
+</head>
+<body>
+</body>
+</html>

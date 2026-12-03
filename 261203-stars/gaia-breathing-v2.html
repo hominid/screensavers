@@ -1,0 +1,272 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><text y=%22.9em%22 font-size=%2290%22>✨</text></svg>">
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Gaia Breathing</title>
+<style>
+    body {
+        margin: 0;
+        height: 100vh;
+        background: #020a14;
+        overflow: hidden;
+    }
+    canvas {
+        position: fixed;
+        top: 0;
+        left: 0;
+    }
+</style>
+<script>
+
+    document.addEventListener('DOMContentLoaded', () => {
+        const GLOW = true;
+        const FAINT_FIELD = true;
+        const CEPHEIDS = true;
+        const ECLIPSING = true;
+        const MIRAS = true;
+
+        const TARGET_FPS = 30;
+        const FRAME_MS = 1000 / TARGET_FPS;
+        const TIME_SCALE = 1;
+        const FADE_IN_SEC = 8;
+
+        const STAR_SPACING = 40;
+        const JITTER = 0.85;
+        const FAINT_PER_STAR = 6;
+        const STAR_ALPHA = 0.85;
+        const FAINT_ALPHA = 0.28;
+
+        const CEPHEID_FRACTION = 0.035;
+        const ECLIPSING_FRACTION = 0.03;
+        const MIRA_FRACTION = 0.008;
+
+        const CEPHEID_PERIOD = [45, 110];
+        const CEPHEID_RISE = 0.22;
+        const CEPHEID_AMP = 0.75;
+        const ECLIPSE_PERIOD = [70, 200];
+        const ECLIPSE_WIDTH = 0.09;
+        const ECLIPSE_DEPTH = 0.8;
+        const ECLIPSE_SECONDARY = 0.25;
+        const MIRA_PERIOD = [240, 480];
+        const MIRA_AMP = 0.9;
+
+        const GLOW_SCALE = 0.25;
+        const GLOW_RADIUS = 26;
+        const GLOW_BLOB_ALPHA = 0.5;
+        const GLOW_STRENGTH = 0.35;
+
+        const STAR_TYPES = [
+            { rgb: [155, 176, 255], w: 0.10 },
+            { rgb: [170, 191, 255], w: 0.18 },
+            { rgb: [202, 215, 255], w: 0.32 },
+            { rgb: [235, 240, 255], w: 0.30 },
+            { rgb: [255, 244, 234], w: 0.10 }
+        ];
+        const CEPHEID_RGB = [255, 214, 130];
+        const MIRA_RGB = [255, 168, 110];
+        const ECLIPSE_RGB = [190, 205, 255];
+
+        const canvas = document.createElement('canvas');
+        const ctx = canvas.getContext('2d');
+        document.body.appendChild(canvas);
+        const baseCanvas = document.createElement('canvas');
+        const bctx = baseCanvas.getContext('2d');
+        const glowCanvas = document.createElement('canvas');
+        const gctx = glowCanvas.getContext('2d');
+
+        const W = window.innerWidth;
+        const H = window.innerHeight;
+        canvas.width = baseCanvas.width = W;
+        canvas.height = baseCanvas.height = H;
+        glowCanvas.width = Math.ceil(W * GLOW_SCALE);
+        glowCanvas.height = Math.ceil(H * GLOW_SCALE);
+
+        function rand(a, b) {
+            return a + Math.random() * (b - a);
+        }
+
+        function makeStarSprite(rgb) {
+            const s = document.createElement('canvas');
+            s.width = s.height = 32;
+            const g = s.getContext('2d');
+            const grad = g.createRadialGradient(16, 16, 0, 16, 16, 16);
+            const c = rgb.join(', ');
+            const core = rgb.map(v => Math.round(v + (255 - v) * 0.55)).join(', ');
+            grad.addColorStop(0, `rgba(${core}, 1)`);
+            grad.addColorStop(0.25, `rgba(${c}, 1)`);
+            grad.addColorStop(0.45, `rgba(${c}, 0.35)`);
+            grad.addColorStop(0.7, `rgba(${c}, 0.08)`);
+            grad.addColorStop(1, `rgba(${c}, 0)`);
+            g.fillStyle = grad;
+            g.fillRect(0, 0, 32, 32);
+            return s;
+        }
+
+        function makeGlowSprite(rgb) {
+            const s = document.createElement('canvas');
+            s.width = s.height = 64;
+            const g = s.getContext('2d');
+            const grad = g.createRadialGradient(32, 32, 0, 32, 32, 32);
+            const c = rgb.join(', ');
+            [[0, 1], [0.2, 0.6], [0.45, 0.22], [0.7, 0.06], [1, 0]].forEach(([o, a]) => grad.addColorStop(o, `rgba(${c}, ${a})`));
+            g.fillStyle = grad;
+            g.fillRect(0, 0, 64, 64);
+            return s;
+        }
+
+        for (const t of STAR_TYPES) t.sprite = makeStarSprite(t.rgb);
+        const SPRITES = {
+            cepheid: { star: makeStarSprite(CEPHEID_RGB), glow: makeGlowSprite(CEPHEID_RGB) },
+            mira: { star: makeStarSprite(MIRA_RGB), glow: makeGlowSprite(MIRA_RGB) },
+            eclipsing: { star: makeStarSprite(ECLIPSE_RGB), glow: makeGlowSprite(ECLIPSE_RGB) }
+        };
+
+        function pickType() {
+            let r = Math.random();
+            for (const t of STAR_TYPES) {
+                if ((r -= t.w) <= 0) return t;
+            }
+            return STAR_TYPES[STAR_TYPES.length - 1];
+        }
+
+        function cepheidCurve(p) {
+            if (p < CEPHEID_RISE) {
+                const t = p / CEPHEID_RISE;
+                return t * t * (3 - 2 * t);
+            }
+            const t = (p - CEPHEID_RISE) / (1 - CEPHEID_RISE);
+            return Math.pow(1 - t, 1.6);
+        }
+
+        function eclipseCurve(p) {
+            const dip = (c, depth) => {
+                let d = Math.abs(p - c);
+                d = Math.min(d, 1 - d);
+                if (d > ECLIPSE_WIDTH / 2) return 0;
+                const x = d / (ECLIPSE_WIDTH / 2);
+                return depth * (1 - x * x);
+            };
+            return 1 - dip(0, ECLIPSE_DEPTH) - dip(0.5, ECLIPSE_DEPTH * ECLIPSE_SECONDARY);
+        }
+
+        function miraCurve(p) {
+            return 0.5 + 0.5 * Math.cos(2 * Math.PI * p);
+        }
+
+        const variables = [];
+        const cols = Math.ceil(W / STAR_SPACING);
+        const rows = Math.ceil(H / STAR_SPACING);
+        const cellW = W / cols;
+        const cellH = H / rows;
+
+        for (let i = 0; i < cols; i++) {
+            for (let j = 0; j < rows; j++) {
+                const x = (i + 0.5 + (Math.random() - 0.5) * JITTER) * cellW;
+                const y = (j + 0.5 + (Math.random() - 0.5) * JITTER) * cellH;
+                const mag = Math.pow(Math.random(), 2.2);
+                const r = Math.random();
+                let kind = null;
+                if (CEPHEIDS && r < CEPHEID_FRACTION) kind = 'cepheid';
+                else if (ECLIPSING && r < CEPHEID_FRACTION + ECLIPSING_FRACTION) kind = 'eclipsing';
+                else if (MIRAS && r < CEPHEID_FRACTION + ECLIPSING_FRACTION + MIRA_FRACTION) kind = 'mira';
+
+                if (kind) {
+                    let period;
+                    let size;
+                    if (kind === 'cepheid') {
+                        period = rand(CEPHEID_PERIOD[0], CEPHEID_PERIOD[1]);
+                        size = rand(2.0, 2.8);
+                    } else if (kind === 'eclipsing') {
+                        period = rand(ECLIPSE_PERIOD[0], ECLIPSE_PERIOD[1]);
+                        size = rand(1.7, 2.5);
+                    } else {
+                        period = rand(MIRA_PERIOD[0], MIRA_PERIOD[1]);
+                        size = rand(2.2, 3.0);
+                    }
+                    variables.push({ x, y, kind, period, phase: Math.random(), size, sprites: SPRITES[kind] });
+                } else {
+                    const t = pickType();
+                    const size = 0.7 + 1.7 * mag;
+                    bctx.globalAlpha = STAR_ALPHA * (0.35 + 0.65 * mag);
+                    bctx.drawImage(t.sprite, x - size, y - size, size * 2, size * 2);
+                }
+            }
+        }
+
+        if (FAINT_FIELD) {
+            const n = cols * rows * FAINT_PER_STAR;
+            for (let k = 0; k < n; k++) {
+                const t = pickType();
+                bctx.globalAlpha = FAINT_ALPHA * rand(0.3, 1);
+                bctx.fillStyle = `rgb(${t.rgb.join(', ')})`;
+                bctx.fillRect(Math.random() * W, Math.random() * H, 1, 1);
+            }
+        }
+        bctx.globalAlpha = 1;
+
+        function level(v, t) {
+            const p = (t / v.period + v.phase) % 1;
+            if (v.kind === 'cepheid') return 1 - CEPHEID_AMP + CEPHEID_AMP * cepheidCurve(p);
+            if (v.kind === 'eclipsing') return eclipseCurve(p);
+            return 1 - MIRA_AMP + MIRA_AMP * miraCurve(p);
+        }
+
+        function drawGlow() {
+            gctx.setTransform(1, 0, 0, 1, 0, 0);
+            gctx.globalCompositeOperation = 'source-over';
+            gctx.globalAlpha = 1;
+            gctx.clearRect(0, 0, glowCanvas.width, glowCanvas.height);
+            gctx.globalCompositeOperation = 'lighter';
+            gctx.setTransform(GLOW_SCALE, 0, 0, GLOW_SCALE, 0, 0);
+            for (const v of variables) {
+                if (v.kind === 'eclipsing') continue;
+                const r = GLOW_RADIUS * (0.6 + 0.4 * v.level);
+                gctx.globalAlpha = GLOW_BLOB_ALPHA * v.level * v.level;
+                gctx.drawImage(v.sprites.glow, v.x - r, v.y - r, r * 2, r * 2);
+            }
+            gctx.setTransform(1, 0, 0, 1, 0, 0);
+            gctx.globalAlpha = 1;
+            ctx.globalAlpha = GLOW_STRENGTH;
+            ctx.drawImage(glowCanvas, 0, 0, W, H);
+            ctx.globalAlpha = 1;
+        }
+
+        let last = -Infinity;
+        let start = null;
+
+        function animate(now) {
+            requestAnimationFrame(animate);
+            if (now - last < FRAME_MS - 2) return;
+            last = now;
+            if (start === null) start = now;
+            const elapsed = (now - start) / 1000;
+            const t = elapsed * TIME_SCALE;
+            const fade = Math.min(1, elapsed / FADE_IN_SEC);
+
+            ctx.globalAlpha = 1;
+            ctx.clearRect(0, 0, W, H);
+            ctx.globalAlpha = fade;
+            ctx.drawImage(baseCanvas, 0, 0);
+
+            for (const v of variables) v.level = level(v, t) * fade;
+
+            if (GLOW) drawGlow();
+
+            for (const v of variables) {
+                const r = v.size * (0.75 + 0.35 * v.level);
+                ctx.globalAlpha = Math.min(1, 0.12 + 0.88 * v.level);
+                ctx.drawImage(v.sprites.star, v.x - r, v.y - r, r * 2, r * 2);
+            }
+            ctx.globalAlpha = 1;
+        }
+
+        requestAnimationFrame(animate);
+    });
+
+</script>
+</head>
+<body>
+</body>
+</html>

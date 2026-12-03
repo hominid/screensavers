@@ -1,0 +1,211 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><text y=%22.9em%22 font-size=%2290%22>✨</text></svg>">
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Enhanced Connected Particles</title>
+<style>
+    body {
+        margin: 0;
+        height: 100vh;
+        background: #001524;
+        overflow: hidden;
+    }
+    canvas {
+        position: fixed;
+        top: 0;
+        left: 0;
+    }
+</style>
+<script>
+    document.addEventListener('DOMContentLoaded', () => {
+        const AMBER = true;
+        const WARM_LINKS = true;
+
+        const TARGET_FPS = 30;
+        const FRAME_MS = 1000 / TARGET_FPS;
+        const BASE_FRAME_MS = 1000 / 60;
+        const MAX_ELAPSED_MS = 250;
+        const MIN_CLUSTERS = 8;
+        const MAX_EXTRA_CLUSTERS = 8;
+        const DENSE_CLUSTERS = 3;
+        const DENSE_MIN_RADIUS = 140;
+        const DENSE_RADIUS_RANGE = 60;
+        const DENSE_MIN_COUNT = 40;
+        const DENSE_COUNT_RANGE = 16;
+        const MIN_RADIUS = 150;
+        const RADIUS_RANGE = 200;
+        const MIN_PER_CLUSTER = 7;
+        const PER_CLUSTER_RANGE = 49;
+        const MIN_SPEED = 0.0001;
+        const SPEED_RANGE = 0.0001;
+        const LINK_DIST = 150;
+        const LINK_DIST_SQ = LINK_DIST * LINK_DIST;
+        const LINK_ALPHA = 0.15;
+        const LINK_RGB = [180, 200, 255];
+        const DOT_RGB = [180, 200, 255];
+        const DOT_ALPHA = 0.4;
+        const AMBER_RGB = [255, 196, 110];
+        const AMBER_ALPHA = 0.6;
+        const AMBER_FRACTION = 0.1;
+        const WARM_LINK_BLEND = 1;
+        const WARM_LINK_ALPHA = 0.3;
+
+        const canvas = document.createElement('canvas');
+        const ctx = canvas.getContext('2d');
+        document.body.appendChild(canvas);
+
+        const DOT_FILL = `rgba(${DOT_RGB.join(', ')}, ${DOT_ALPHA})`;
+        const AMBER_FILL = `rgba(${AMBER_RGB.join(', ')}, ${AMBER_ALPHA})`;
+        const COOL_LINK = LINK_RGB.join(', ');
+        const WARM_LINK = LINK_RGB.map((v, i) => Math.round(v + (AMBER_RGB[i] - v) * WARM_LINK_BLEND)).join(', ');
+
+        let particles = [];
+        let clusters = [];
+        let lastW = 0;
+        let lastH = 0;
+
+        function resize() {
+            const w = window.innerWidth;
+            const h = window.innerHeight;
+            if (lastW && lastH && (w !== lastW || h !== lastH)) {
+                for (const c of clusters) {
+                    const dx = c.x * (w / lastW - 1);
+                    const dy = c.y * (h / lastH - 1);
+                    c.x += dx;
+                    c.y += dy;
+                    for (const p of c.members) {
+                        p.x += dx; p.y += dy;
+                        p.startX += dx; p.startY += dy;
+                        p.targetX += dx; p.targetY += dy;
+                    }
+                }
+            }
+            canvas.width = w;
+            canvas.height = h;
+            lastW = w;
+            lastH = h;
+        }
+
+        resize();
+        window.addEventListener('resize', resize);
+
+        class Particle {
+            constructor(x, y, cluster) {
+                this.x = x;
+                this.y = y;
+                this.speed = MIN_SPEED + Math.random() * SPEED_RANGE;
+                this.cluster = cluster;
+                this.size = Math.random() * 2 + 1;
+                this.amber = AMBER && Math.random() < AMBER_FRACTION;
+                this.setNewTarget();
+            }
+
+            setNewTarget() {
+                const c = this.cluster;
+                const angle = Math.random() * Math.PI * 2;
+                const distance = Math.pow(Math.random(), 0.5) * c.radius;
+                this.startX = this.x;
+                this.startY = this.y;
+                this.targetX = c.x + Math.cos(angle) * distance;
+                this.targetY = c.y + Math.sin(angle) * distance;
+                this.progress = 0;
+            }
+
+            update(step) {
+                this.progress += this.speed * step;
+                if (this.progress >= 1) {
+                    this.setNewTarget();
+                }
+                const t = Math.sin(this.progress * Math.PI);
+                this.x = this.startX + (this.targetX - this.startX) * t;
+                this.y = this.startY + (this.targetY - this.startY) * t;
+            }
+        }
+
+        function createCluster(x, y, count, radius) {
+            const cluster = { x, y, radius, members: [] };
+            clusters.push(cluster);
+            for (let i = 0; i < count; i++) {
+                const angle = Math.random() * Math.PI * 2;
+                const distance = Math.pow(Math.random(), 0.5) * radius;
+                const p = new Particle(x + Math.cos(angle) * distance, y + Math.sin(angle) * distance, cluster);
+                cluster.members.push(p);
+                particles.push(p);
+            }
+        }
+
+        function init() {
+            particles = [];
+            clusters = [];
+            const numClusters = Math.floor(Math.random() * MAX_EXTRA_CLUSTERS) + MIN_CLUSTERS;
+            for (let i = 0; i < numClusters; i++) {
+                const radius = Math.random() * RADIUS_RANGE + MIN_RADIUS;
+                const count = Math.floor(Math.random() * PER_CLUSTER_RANGE) + MIN_PER_CLUSTER;
+                createCluster(Math.random() * canvas.width, Math.random() * canvas.height, count, radius);
+            }
+            for (let i = 0; i < DENSE_CLUSTERS; i++) {
+                const radius = Math.random() * DENSE_RADIUS_RANGE + DENSE_MIN_RADIUS;
+                const count = Math.floor(Math.random() * DENSE_COUNT_RANGE) + DENSE_MIN_COUNT;
+                createCluster(Math.random() * canvas.width, Math.random() * canvas.height, count, radius);
+            }
+        }
+
+        function drawConnections() {
+            for (const c of clusters) {
+                const m = c.members;
+                for (let i = 0; i < m.length; i++) {
+                    const p1 = m[i];
+                    for (let j = i + 1; j < m.length; j++) {
+                        const p2 = m[j];
+                        const dx = p1.x - p2.x;
+                        const dy = p1.y - p2.y;
+                        const dSq = dx * dx + dy * dy;
+                        if (dSq < LINK_DIST_SQ) {
+                            const warm = WARM_LINKS && (p1.amber || p2.amber);
+                            const alpha = (1 - Math.sqrt(dSq) / LINK_DIST) * (warm ? WARM_LINK_ALPHA : LINK_ALPHA);
+                            const rgb = warm ? WARM_LINK : COOL_LINK;
+                            ctx.strokeStyle = `rgba(${rgb}, ${alpha})`;
+                            ctx.beginPath();
+                            ctx.moveTo(p1.x, p1.y);
+                            ctx.lineTo(p2.x, p2.y);
+                            ctx.stroke();
+                        }
+                    }
+                }
+            }
+        }
+
+        function drawParticles() {
+            for (const p of particles) {
+                ctx.fillStyle = p.amber ? AMBER_FILL : DOT_FILL;
+                ctx.beginPath();
+                ctx.arc(p.x, p.y, p.size, 0, Math.PI * 2);
+                ctx.fill();
+            }
+        }
+
+        let last = performance.now();
+
+        function animate(now) {
+            requestAnimationFrame(animate);
+            const elapsed = now - last;
+            if (elapsed < FRAME_MS - 2) return;
+            last = now;
+            const step = Math.min(elapsed, MAX_ELAPSED_MS) / BASE_FRAME_MS;
+
+            ctx.clearRect(0, 0, canvas.width, canvas.height);
+            for (const p of particles) p.update(step);
+            drawConnections();
+            drawParticles();
+        }
+
+        init();
+        requestAnimationFrame(animate);
+    });
+</script>
+</head>
+<body>
+</body>
+</html>

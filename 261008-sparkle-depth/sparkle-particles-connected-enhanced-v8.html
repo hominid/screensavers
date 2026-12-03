@@ -20,27 +20,41 @@
 </style>
 <script>
     document.addEventListener('DOMContentLoaded', () => {
-        const DEPTH = true;
-        const GLOW = true;
+        const AMBER = true;
+        const WARM_LINKS = true;
 
         const TARGET_FPS = 30;
         const FRAME_MS = 1000 / TARGET_FPS;
         const BASE_FRAME_MS = 1000 / 60;
+        const MAX_ELAPSED_MS = 250;
+        const MIN_CLUSTERS = 8;
+        const MAX_EXTRA_CLUSTERS = 8;
+        const MIN_RADIUS = 150;
+        const RADIUS_RANGE = 200;
+        const MIN_PER_CLUSTER = 7;
+        const PER_CLUSTER_RANGE = 49;
+        const MIN_SPEED = 0.0001;
+        const SPEED_RANGE = 0.0001;
         const LINK_DIST = 150;
         const LINK_DIST_SQ = LINK_DIST * LINK_DIST;
-        const GLOW_SCALE = 0.25;
-        const GLOW_RADIUS = 120;
-        const GLOW_BLOB_ALPHA = 0.12;
-        const GLOW_STRENGTH = 0.25;
-        const FAR_RGB = [135, 160, 225];
-        const NEAR_RGB = [190, 210, 255];
-        const FLAT_RGB = [180, 200, 255];
+        const LINK_ALPHA = 0.15;
+        const LINK_RGB = [180, 200, 255];
+        const DOT_RGB = [180, 200, 255];
+        const DOT_ALPHA = 0.4;
+        const AMBER_RGB = [255, 196, 110];
+        const AMBER_ALPHA = 0.6;
+        const AMBER_FRACTION = 0.1;
+        const WARM_LINK_BLEND = 1;
+        const WARM_LINK_ALPHA = 0.3;
 
         const canvas = document.createElement('canvas');
         const ctx = canvas.getContext('2d');
         document.body.appendChild(canvas);
-        const glowCanvas = document.createElement('canvas');
-        const gctx = glowCanvas.getContext('2d');
+
+        const DOT_FILL = `rgba(${DOT_RGB.join(', ')}, ${DOT_ALPHA})`;
+        const AMBER_FILL = `rgba(${AMBER_RGB.join(', ')}, ${AMBER_ALPHA})`;
+        const COOL_LINK = LINK_RGB.join(', ');
+        const WARM_LINK = LINK_RGB.map((v, i) => Math.round(v + (AMBER_RGB[i] - v) * WARM_LINK_BLEND)).join(', ');
 
         let particles = [];
         let clusters = [];
@@ -65,8 +79,6 @@
             }
             canvas.width = w;
             canvas.height = h;
-            glowCanvas.width = Math.ceil(w * GLOW_SCALE);
-            glowCanvas.height = Math.ceil(h * GLOW_SCALE);
             lastW = w;
             lastH = h;
         }
@@ -74,26 +86,14 @@
         resize();
         window.addEventListener('resize', resize);
 
-        function makeGlowSprite(rgb) {
-            const s = document.createElement('canvas');
-            s.width = s.height = 64;
-            const g = s.getContext('2d');
-            const grad = g.createRadialGradient(32, 32, 0, 32, 32, 32);
-            const c = rgb.join(', ');
-            [[0, 1], [0.2, 0.75], [0.4, 0.4], [0.6, 0.15], [0.8, 0.04], [1, 0]]
-                .forEach(([o, a]) => grad.addColorStop(o, `rgba(${c}, ${a})`));
-            g.fillStyle = grad;
-            g.fillRect(0, 0, 64, 64);
-            return s;
-        }
-
         class Particle {
             constructor(x, y, cluster) {
                 this.x = x;
                 this.y = y;
-                this.speed = 0.0001 + Math.random() * 0.0001;
+                this.speed = MIN_SPEED + Math.random() * SPEED_RANGE;
                 this.cluster = cluster;
-                this.size = (Math.random() * 2 + 1) * cluster.scale;
+                this.size = Math.random() * 2 + 1;
+                this.amber = AMBER && Math.random() < AMBER_FRACTION;
                 this.setNewTarget();
             }
 
@@ -120,19 +120,7 @@
         }
 
         function createCluster(x, y, count, radius) {
-            const depth = DEPTH ? Math.random() : 1;
-            const rgb = DEPTH
-                ? FAR_RGB.map((f, i) => Math.round(f + (NEAR_RGB[i] - f) * depth))
-                : FLAT_RGB;
-            const cluster = {
-                x, y, radius, depth,
-                scale: DEPTH ? 0.55 + 0.45 * depth : 1,
-                alpha: DEPTH ? 0.45 + 0.65 * depth : 1,
-                lineWidth: DEPTH ? 0.6 + 0.6 * depth : 1,
-                rgb: rgb.join(', '),
-                glow: makeGlowSprite(rgb),
-                members: []
-            };
+            const cluster = { x, y, radius, members: [] };
             clusters.push(cluster);
             for (let i = 0; i < count; i++) {
                 const angle = Math.random() * Math.PI * 2;
@@ -146,59 +134,42 @@
         function init() {
             particles = [];
             clusters = [];
-            const numClusters = Math.floor(Math.random() * 8) + 8;
+            const numClusters = Math.floor(Math.random() * MAX_EXTRA_CLUSTERS) + MIN_CLUSTERS;
             for (let i = 0; i < numClusters; i++) {
-                const radius = Math.random() * 200 + 150;
-                const count = Math.floor(Math.random() * 49) + 7;
+                const radius = Math.random() * RADIUS_RANGE + MIN_RADIUS;
+                const count = Math.floor(Math.random() * PER_CLUSTER_RANGE) + MIN_PER_CLUSTER;
                 createCluster(Math.random() * canvas.width, Math.random() * canvas.height, count, radius);
             }
-            clusters.sort((a, b) => a.depth - b.depth);
         }
 
-        function drawGlow() {
-            gctx.setTransform(1, 0, 0, 1, 0, 0);
-            gctx.globalCompositeOperation = 'source-over';
-            gctx.clearRect(0, 0, glowCanvas.width, glowCanvas.height);
-            gctx.globalCompositeOperation = 'lighter';
-            gctx.setTransform(GLOW_SCALE, 0, 0, GLOW_SCALE, 0, 0);
+        function drawConnections() {
             for (const c of clusters) {
-                gctx.globalAlpha = Math.min(1, GLOW_BLOB_ALPHA * c.alpha);
-                const r = GLOW_RADIUS * c.scale;
-                for (const p of c.members) {
-                    gctx.drawImage(c.glow, p.x - r, p.y - r, r * 2, r * 2);
-                }
-            }
-            gctx.globalAlpha = 1;
-            ctx.globalAlpha = GLOW_STRENGTH;
-            ctx.imageSmoothingQuality = 'high';
-            ctx.drawImage(glowCanvas, 0, 0, canvas.width, canvas.height);
-            ctx.globalAlpha = 1;
-        }
-
-        function drawCluster(c) {
-            const m = c.members;
-            const lineAlpha = 0.15 * c.alpha;
-            ctx.lineWidth = c.lineWidth;
-            for (let i = 0; i < m.length; i++) {
-                const p1 = m[i];
-                for (let j = i + 1; j < m.length; j++) {
-                    const p2 = m[j];
-                    const dx = p1.x - p2.x;
-                    const dy = p1.y - p2.y;
-                    const dSq = dx * dx + dy * dy;
-                    if (dSq < LINK_DIST_SQ) {
-                        const alpha = (1 - Math.sqrt(dSq) / LINK_DIST) * lineAlpha;
-                        ctx.strokeStyle = `rgba(${c.rgb}, ${alpha})`;
-                        ctx.beginPath();
-                        ctx.moveTo(p1.x, p1.y);
-                        ctx.lineTo(p2.x, p2.y);
-                        ctx.stroke();
+                const m = c.members;
+                for (let i = 0; i < m.length; i++) {
+                    const p1 = m[i];
+                    for (let j = i + 1; j < m.length; j++) {
+                        const p2 = m[j];
+                        const dx = p1.x - p2.x;
+                        const dy = p1.y - p2.y;
+                        const dSq = dx * dx + dy * dy;
+                        if (dSq < LINK_DIST_SQ) {
+                            const warm = WARM_LINKS && (p1.amber || p2.amber);
+                            const alpha = (1 - Math.sqrt(dSq) / LINK_DIST) * (warm ? WARM_LINK_ALPHA : LINK_ALPHA);
+                            const rgb = warm ? WARM_LINK : COOL_LINK;
+                            ctx.strokeStyle = `rgba(${rgb}, ${alpha})`;
+                            ctx.beginPath();
+                            ctx.moveTo(p1.x, p1.y);
+                            ctx.lineTo(p2.x, p2.y);
+                            ctx.stroke();
+                        }
                     }
                 }
             }
+        }
 
-            ctx.fillStyle = `rgba(${c.rgb}, ${Math.min(1, 0.4 * c.alpha)})`;
-            for (const p of m) {
+        function drawParticles() {
+            for (const p of particles) {
+                ctx.fillStyle = p.amber ? AMBER_FILL : DOT_FILL;
                 ctx.beginPath();
                 ctx.arc(p.x, p.y, p.size, 0, Math.PI * 2);
                 ctx.fill();
@@ -212,12 +183,12 @@
             const elapsed = now - last;
             if (elapsed < FRAME_MS - 2) return;
             last = now;
-            const step = Math.min(elapsed, 250) / BASE_FRAME_MS;
+            const step = Math.min(elapsed, MAX_ELAPSED_MS) / BASE_FRAME_MS;
 
             ctx.clearRect(0, 0, canvas.width, canvas.height);
             for (const p of particles) p.update(step);
-            if (GLOW) drawGlow();
-            for (const c of clusters) drawCluster(c);
+            drawConnections();
+            drawParticles();
         }
 
         init();
